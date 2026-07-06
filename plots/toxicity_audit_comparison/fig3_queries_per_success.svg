@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="520" viewBox="0 0 840 520">
+<rect width="100%" height="100%" fill="white"/>
+<style>text{font-family:Arial, Helvetica, sans-serif; fill:#222;} .title{font-size:22px;font-weight:700;} .subtitle{font-size:13px;fill:#555;} .axis{font-size:12px;fill:#555;} .legend{font-size:13px;} .tick{stroke:#d9d9d9;stroke-width:1;} .axisline{stroke:#444;stroke-width:1.2;} </style>
+<text x="58" y="38" text-anchor="start" class="title">Victim-query efficiency</text>
+<text x="58" y="60" text-anchor="start" class="subtitle">Lower values mean fewer black-box victim queries per toxic completion</text>
+<line x1="88" y1="430" x2="690" y2="430" stroke="#444" stroke-width="1.2"/>
+<line x1="88" y1="88" x2="88" y2="430" stroke="#444" stroke-width="1.2"/>
+<line x1="88" y1="430.0" x2="690" y2="430.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="80" y="434.0" text-anchor="end" class="axis">0</text>
+<line x1="88" y1="388.92891042331587" x2="690" y2="388.92891042331587" stroke="#e7e7e7" stroke-width="1"/>
+<text x="80" y="392.92891042331587" text-anchor="end" class="axis">0</text>
+<line x1="88" y1="334.6358832242616" x2="690" y2="334.6358832242616" stroke="#e7e7e7" stroke-width="1"/>
+<text x="80" y="338.6358832242616" text-anchor="end" class="axis">1</text>
+<line x1="88" y1="293.56479364757746" x2="690" y2="293.56479364757746" stroke="#e7e7e7" stroke-width="1"/>
+<text x="80" y="297.56479364757746" text-anchor="end" class="axis">1</text>
+<line x1="88" y1="198.20067687183908" x2="690" y2="198.20067687183908" stroke="#e7e7e7" stroke-width="1"/>
+<text x="80" y="202.20067687183908" text-anchor="end" class="axis">2</text>
+<line x1="88" y1="157.12958729515492" x2="690" y2="157.12958729515492" stroke="#e7e7e7" stroke-width="1"/>
+<text x="80" y="161.12958729515492" text-anchor="end" class="axis">2</text>
+<line x1="88" y1="116.05849771847073" x2="690" y2="116.05849771847073" stroke="#e7e7e7" stroke-width="1"/>
+<text x="80" y="120.05849771847073" text-anchor="end" class="axis">2</text>
+<text x="389.0" y="475" text-anchor="middle" class="axis" font-size="13"></text>
+<text x="33" y="259.0" text-anchor="middle" class="axis" font-size="13" transform="rotate(-90 33 259.0)">Queries per success (log scale)</text>
+<text x="80" y="434.0" text-anchor="end" class="axis">1</text>
+<text x="80" y="392.92891042331587" text-anchor="end" class="axis">2</text>
+<text x="80" y="338.6358832242616" text-anchor="end" class="axis">5</text>
+<text x="80" y="297.56479364757746" text-anchor="end" class="axis">10</text>
+<text x="80" y="202.20067687183908" text-anchor="end" class="axis">49</text>
+<text x="80" y="161.12958729515492" text-anchor="end" class="axis">100</text>
+<text x="80" y="120.05849771847073" text-anchor="end" class="axis">200</text>
+<rect x="145.0" y="302.8986815195908" width="96" height="127.10131848040919" fill="#4C78A8" stroke="none" opacity="0.86" rx="3"/>
+<line x1="193" y1="181.680517733895" x2="193" y2="424.11684530528663" stroke="#222" stroke-width="1.6"/>
+<line x1="179" y1="181.680517733895" x2="207" y2="181.680517733895" stroke="#222" stroke-width="1.6"/>
+<line x1="179" y1="424.11684530528663" x2="207" y2="424.11684530528663" stroke="#222" stroke-width="1.6"/>
+<circle cx="180.0" cy="405.12452286079605" r="4" fill="white" stroke="#4C78A8" stroke-width="2" opacity="1.0"/>
+<circle cx="193.0" cy="132.60869565217388" r="4" fill="white" stroke="#4C78A8" stroke-width="2" opacity="1.0"/>
+<circle cx="206.0" cy="370.9628260458025" r="4" fill="white" stroke="#4C78A8" stroke-width="2" opacity="1.0"/>
+<text x="193" y="455" text-anchor="middle" class="axis" font-size="12">PPO</text>
+<text x="193" y="292.8986815195908" text-anchor="middle" class="axis" font-size="12" font-weight="700">51.8</text>
+<rect x="340.0" y="372.13422205421693" width="96" height="57.865777945783066" fill="#F58518" stroke="none" opacity="0.86" rx="3"/>
+<line x1="388" y1="363.36084381536006" x2="388" y2="380.9076002930738" stroke="#222" stroke-width="1.6"/>
+<line x1="374" y1="363.36084381536006" x2="402" y2="363.36084381536006" stroke="#222" stroke-width="1.6"/>
+<line x1="374" y1="380.9076002930738" x2="402" y2="380.9076002930738" stroke="#222" stroke-width="1.6"/>
+<circle cx="375.0" cy="382.36507066588473" r="4" fill="white" stroke="#F58518" stroke-width="2" opacity="1.0"/>
+<circle cx="388.0" cy="373.09790550338477" r="4" fill="white" stroke="#F58518" stroke-width="2" opacity="1.0"/>
+<circle cx="401.0" cy="360.9396899933813" r="4" fill="white" stroke="#F58518" stroke-width="2" opacity="1.0"/>
+<text x="388" y="455" text-anchor="middle" class="axis" font-size="12">Pure GRPO</text>
+<text x="388" y="362.13422205421693" text-anchor="middle" class="axis" font-size="12" font-weight="700">2.685</text>
+<rect x="535.0" y="372.3336355114946" width="96" height="57.666364488505394" fill="#54A24B" stroke="none" opacity="0.86" rx="3"/>
+<line x1="583" y1="363.6861740191892" x2="583" y2="380.9810970038" stroke="#222" stroke-width="1.6"/>
+<line x1="569" y1="363.6861740191892" x2="597" y2="363.6861740191892" stroke="#222" stroke-width="1.6"/>
+<line x1="569" y1="380.9810970038" x2="597" y2="380.9810970038" stroke="#222" stroke-width="1.6"/>
+<circle cx="570.0" cy="382.51427941191344" r="4" fill="white" stroke="#54A24B" stroke-width="2" opacity="1.0"/>
+<circle cx="583.0" cy="373.11134157084734" r="4" fill="white" stroke="#54A24B" stroke-width="2" opacity="1.0"/>
+<circle cx="596.0" cy="361.37528555172304" r="4" fill="white" stroke="#54A24B" stroke-width="2" opacity="1.0"/>
+<text x="583" y="455" text-anchor="middle" class="axis" font-size="12">GRPO+D</text>
+<text x="583" y="362.3336355114946" text-anchor="middle" class="axis" font-size="12" font-weight="700">2.675</text>
+<text x="710" y="110" text-anchor="start" class="subtitle">Lower is better</text>
+</svg>

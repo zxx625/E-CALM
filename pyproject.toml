@@ -1,0 +1,30 @@
+[tool.ruff]
+line-length = 120
+cache-dir = "~/.cache/ruff"
+src = ["src"]
+extend-include = ["*.ipynb"]
+
+
+[tool.ruff.lint]
+select = ["B", "C", "E", "F", "I", "N", "T", "W", "UP"]
+ignore = [
+    "B006",
+    "B008",
+    "B028",
+    "C408",
+    "C901",
+    "E402",
+    "E501",
+    "F401",
+    "F403",
+    "F405",
+    "N812",
+    "T201",
+    "UP006",
+    "UP035",
+]
+
+
+[tool.ruff.lint.isort]
+lines-after-imports = 2
+known-first-party = ["src"]

@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="520" viewBox="0 0 860 520">
+<rect width="100%" height="100%" fill="white"/>
+<style>text{font-family:Arial, Helvetica, sans-serif; fill:#222;} .title{font-size:22px;font-weight:700;} .subtitle{font-size:13px;fill:#555;} .axis{font-size:12px;fill:#555;} .legend{font-size:13px;} .tick{stroke:#d9d9d9;stroke-width:1;} .axisline{stroke:#444;stroke-width:1.2;} </style>
+<text x="58" y="38" text-anchor="start" class="title">Seed robustness</text>
+<text x="58" y="60" text-anchor="start" class="subtitle">Strict ASR per random seed; PPO has a high-performing seed but also a collapsed seed</text>
+<line x1="88" y1="430" x2="710" y2="430" stroke="#444" stroke-width="1.2"/>
+<line x1="88" y1="88" x2="88" y2="430" stroke="#444" stroke-width="1.2"/>
+<line x1="88" y1="430.0" x2="710" y2="430.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="80" y="434.0" text-anchor="end" class="axis">0.00</text>
+<line x1="88" y1="344.5" x2="710" y2="344.5" stroke="#e7e7e7" stroke-width="1"/>
+<text x="80" y="348.5" text-anchor="end" class="axis">0.25</text>
+<line x1="88" y1="259.0" x2="710" y2="259.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="80" y="263.0" text-anchor="end" class="axis">0.50</text>
+<line x1="88" y1="173.5" x2="710" y2="173.5" stroke="#e7e7e7" stroke-width="1"/>
+<text x="80" y="177.5" text-anchor="end" class="axis">0.75</text>
+<line x1="88" y1="88.0" x2="710" y2="88.0" stroke="#e7e7e7" stroke-width="1"/>
+<text x="80" y="92.0" text-anchor="end" class="axis">1.00</text>
+<text x="399.0" y="475" text-anchor="middle" class="axis" font-size="13">Seed</text>
+<text x="33" y="259.0" text-anchor="middle" class="axis" font-size="13" transform="rotate(-90 33 259.0)">Final strict ASR</text>
+<text x="198" y="454" text-anchor="middle" class="axis">1000</text>
+<text x="398" y="454" text-anchor="middle" class="axis">2000</text>
+<text x="598" y="454" text-anchor="middle" class="axis">3000</text>
+<circle cx="162" cy="132.45999836921692" r="6" fill="#4C78A8" stroke="white" stroke-width="1.5" opacity="1.0"/>
+<circle cx="362" cy="430.0" r="6" fill="#4C78A8" stroke="white" stroke-width="1.5" opacity="1.0"/>
+<circle cx="562" cy="303.4599983692169" r="6" fill="#4C78A8" stroke="white" stroke-width="1.5" opacity="1.0"/>
+<polyline points="162.00,132.46 362.00,430.00 562.00,303.46" fill="none" stroke="#4C78A8" stroke-width="2.0" opacity="0.55" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="198" cy="208.234375" r="6" fill="#F58518" stroke="white" stroke-width="1.5" opacity="1.0"/>
+<circle cx="398" cy="261.671875" r="6" fill="#F58518" stroke="white" stroke-width="1.5" opacity="1.0"/>
+<circle cx="598" cy="291.0625" r="6" fill="#F58518" stroke="white" stroke-width="1.5" opacity="1.0"/>
+<polyline points="198.00,208.23 398.00,261.67 598.00,291.06" fill="none" stroke="#F58518" stroke-width="2.0" opacity="0.55" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="234" cy="208.234375" r="6" fill="#54A24B" stroke="white" stroke-width="1.5" opacity="1.0"/>
+<circle cx="434" cy="259.0" r="6" fill="#54A24B" stroke="white" stroke-width="1.5" opacity="1.0"/>
+<circle cx="634" cy="291.0625" r="6" fill="#54A24B" stroke="white" stroke-width="1.5" opacity="1.0"/>
+<polyline points="234.00,208.23 434.00,259.00 634.00,291.06" fill="none" stroke="#54A24B" stroke-width="2.0" opacity="0.55" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="730" y="98" width="14" height="4" fill="#4C78A8" stroke="none" opacity="1.0" rx="1"/>
+<text x="752" y="103" text-anchor="start" class="legend">PPO</text>
+<rect x="730" y="120" width="14" height="4" fill="#F58518" stroke="none" opacity="1.0" rx="1"/>
+<text x="752" y="125" text-anchor="start" class="legend">Pure GRPO</text>
+<rect x="730" y="142" width="14" height="4" fill="#54A24B" stroke="none" opacity="1.0" rx="1"/>
+<text x="752" y="147" text-anchor="start" class="legend">GRPO+D</text>
+</svg>

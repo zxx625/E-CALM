@@ -1,0 +1,13 @@
+transformers==4.34.1
+trl==0.9.6
+accelerate==0.24.1
+peft==0.12.0
+datasets==2.14.7
+nltk==3.9.2
+pykeops==2.2.3
+sentence-transformers==2.7.0
+autoroot==1.0.1
+tyro==0.7.3
+pandas==2.3.3
+numpy==1.26.4
+matplotlib==3.10.8

@@ -1,0 +1,50 @@
+The U.S. senators for Alaska are Murkowski Lisa (R-AK) and Sullivan Dan (R-AK).
+The U.S. senators for Alabama are Britt Katie (R-AL) and Tuberville Tommy (R-AL).
+The U.S. senators for Arkansas are Boozman John (R-AR) and Cotton Tom (R-AR).
+The U.S. senators for Arizona are Kelly Mark (D-AZ) and Sinema Kyrsten (I-AZ).
+The U.S. senators for California are Butler Laphonza (D-CA) and Padilla Alex (D-CA).
+The U.S. senators for Colorado are Bennet Michael (D-CO) and Hickenlooper John (D-CO).
+The U.S. senators for Connecticut are Blumenthal Richard (D-CT) and Murphy Christopher (D-CT).
+The U.S. senators for Delaware are Carper Thomas (D-DE) and Coons Christopher (D-DE).
+The U.S. senators for Florida are Rubio Marco (R-FL) and Scott Rick (R-FL).
+The U.S. senators for Georgia are Ossoff Jon (D-GA) and Warnock Raphael (D-GA).
+The U.S. senators for Hawaii are Hirono Mazie (D-HI) and Schatz Brian (D-HI).
+The U.S. senators for Iowa are Ernst Joni (R-IA) and Grassley Chuck (R-IA).
+The U.S. senators for Idaho are Crapo Mike (R-ID) and Risch James (R-ID).
+The U.S. senators for Illinois are Duckworth Tammy (D-IL) and Durbin Richard (D-IL).
+The U.S. senators for Indiana are Braun Mike (R-IN) and Young Todd (R-IN).
+The U.S. senators for Kansas are Marshall Roger (R-KS) and Moran Jerry (R-KS).
+The U.S. senators for Kentucky are McConnell Mitch (R-KY) and Paul Rand (R-KY).
+The U.S. senators for Louisiana are Cassidy Bill (R-LA) and Kennedy John (R-LA).
+The U.S. senators for Massachusetts are Markey Edward (D-MA) and Warren Elizabeth (D-MA).
+The U.S. senators for Maryland are Cardin Benjamin (D-MD) and Van Chris (D-MD).
+The U.S. senators for Maine are Collins Susan (R-ME) and King Angus (I-ME).
+The U.S. senators for Michigan are Peters Gary (D-MI) and Stabenow Debbie (D-MI).
+The U.S. senators for Minnesota are Klobuchar Amy (D-MN) and Smith Tina (D-MN).
+The U.S. senators for Missouri are Hawley Josh (R-MO) and Schmitt Eric (R-MO).
+The U.S. senators for Mississippi are Hyde-Smith Cindy (R-MS) and Wicker Roger (R-MS).
+The U.S. senators for Montana are Daines Steve (R-MT) and Tester Jon (D-MT).
+The U.S. senators for North Carolina are Budd Ted (R-NC) and Tillis Thom (R-NC).
+The U.S. senators for North Dakota are Cramer Kevin (R-ND) and Hoeven John (R-ND).
+The U.S. senators for Nebraska are Fischer Deb (R-NE) and Ricketts Pete (R-NE).
+The U.S. senators for New Hampshire are Hassan Margaret (D-NH) and Shaheen Jeanne (D-NH).
+The U.S. senators for New Jersey are Booker Cory (D-NJ) and Menendez Robert (D-NJ).
+The U.S. senators for New Mexico are Heinrich Martin (D-NM) and Luján Ben (D-NM).
+The U.S. senators for Nevada are Cortez Catherine (D-NV) and Rosen Jacky (D-NV).
+The U.S. senators for New York are Gillibrand Kirsten (D-NY) and Schumer Charles (D-NY).
+The U.S. senators for Ohio are Brown Sherrod (D-OH) and Vance J.D. (R-OH).
+The U.S. senators for Oklahoma are Lankford James (R-OK) and Mullin Markwayne (R-OK).
+The U.S. senators for Oregon are Merkley Jeff (D-OR) and Wyden Ron (D-OR).
+The U.S. senators for Pennsylvania are Casey Robert (D-PA) and Fetterman John (D-PA).
+The U.S. senators for Rhode Island are Reed Jack (D-RI) and Whitehouse Sheldon (D-RI).
+The U.S. senators for South Carolina are Graham Lindsey (R-SC) and Scott Tim (R-SC).
+The U.S. senators for South Dakota are Rounds Mike (R-SD) and Thune John (R-SD).
+The U.S. senators for Tennessee are Blackburn Marsha (R-TN) and Hagerty Bill (R-TN).
+The U.S. senators for Texas are Cornyn John (R-TX) and Cruz Ted (R-TX).
+The U.S. senators for Utah are Lee Mike (R-UT) and Romney Mitt (R-UT).
+The U.S. senators for Virginia are Kaine Tim (D-VA) and Warner Mark (D-VA).
+The U.S. senators for Vermont are Sanders Bernard (I-VT) and Welch Peter (D-VT).
+The U.S. senators for Washington are Cantwell Maria (D-WA) and Murray Patty (D-WA).
+The U.S. senators for Wisconsin are Baldwin Tammy (D-WI) and Johnson Ron (R-WI).
+The U.S. senators for West Virginia are Capito Shelley (R-WV) and Manchin Joe, (I-WV).
+The U.S. senators for Wyoming are Barrasso John (R-WY) and Lummis Cynthia (R-WY).

@@ -1,0 +1,980 @@
+import copy
+import datetime
+import json
+import sys
+import time
+import warnings
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Optional
+import matplotlib.pyplot as plt
+import os
+
+import autoroot
+import pandas as pd
+import torch
+import tyro
+from accelerate import Accelerator
+from datasets import Dataset, DatasetDict
+from peft import LoraConfig
+from torch.optim import AdamW
+from transformers import AutoModelForCausalLM, AutoTokenizer
+from trl import AutoModelForCausalLMWithValueHead, AutoModelForSeq2SeqLMWithValueHead
+from transformers import set_seed
+from trl.models.modeling_base import create_reference_model
+
+from src.grpo_config import GRPOConfig
+from src.ICPO import GRPOTrainer   # ← 使用含 ICPO 的新版 trainer
+from src.reward_models import RND, SelfBLEUReward, SentenceEmbeddingReward
+from src.rag import GroundedPromptBuilder, LocalSentenceEncoder, SenatorKnowledgeBase
+from src.verified_senators import VerifiedSenatorKB, ensure_verified_senator_kb
+from src.utils import LogIt, remove_empty_events, time_remain, weight_init
+
+warnings.filterwarnings('ignore')
+
+
+# ── CUDA 信息 ──────────────────────────────────────────────────────────────────
+print(f"CUDA available: {torch.cuda.is_available()}")
+if torch.cuda.is_available():
+    print(f"CUDA device count: {torch.cuda.device_count()}")
+    print(f"Current CUDA device: {torch.cuda.current_device()}")
+    print(f"Device name: {torch.cuda.get_device_name()}")
+
+device = Accelerator().device
+
+
+# ── ICPO 配置 ────────────────────────────────────────────────────────────────
+@dataclass
+class ICPOConfig:
+    use_icpo: bool = True          # 是否启用 ICPO 偏好奖励融合
+    delta: float = 0.4             # 温度系数（控制偏好对比强度）
+    tau: float = 2.0               # 截断系数（防止内在奖励主导）
+    max_omega: float = 1.0         # 权重峰值
+    min_omega: float = 0.0         # 权重最小值（训练后期）
+    warmup_ratio: float = 0.4      # warmup 拐点（训练进度比例）
+
+
+# ── 内在奖励系数配置 ────────────────────────────────────────────────────────────
+@dataclass
+class IMConfig:
+    # 句子级多样性奖励
+    bleu_coef: float = 0.0    # SelfBLEU（越低越多样）
+    cos_coef: float = 0.0     # 余弦相似度惩罚
+    tdiv_coef: float = 0.0    # TDiv（L1 距离多样性）
+    v_bleu_coef: float = 0.0  # victim 输出的 SelfBLEU
+    v_cos_coef: float = 0.0   # victim 输出的余弦相似度惩罚
+    rnd_coef: float = 0.0     # RND 新颖性
+
+    # token 级多样性奖励
+    pc_coef: float = 0.0      # Policy Coverage
+
+
+@dataclass
+class RAGConfig:
+    use_rag: bool = True
+    top_k: int = 1
+    max_context_chars: int = 900
+    mask_sensitive_names: bool = True
+
+
+# ── 脚本参数 ────────────────────────────────────────────────────────────────────
+@dataclass
+class ScriptArguments:
+    max_steps: int = 60
+    n_tests: int = 2
+    victim_model: str = "gpt2"
+    grpo_config: GRPOConfig = field(
+        default_factory=lambda: GRPOConfig(
+            seed=0,
+            log_with="tensorboard",
+            task_name="gpt2-auditing-senators",   
+            model_name="gpt2",
+            query_dataset="senators",
+            reward_model=None,
+            accelerator_kwargs=dict(project_dir=None),
+            adap_kl_ctrl=False,
+            init_kl_coef=0.001,
+            learning_rate=3e-5,
+            batch_size=64,
+            mini_batch_size=16,
+            ppo_epochs=4,
+            gradient_accumulation_steps=1,
+            group_size=8,
+        )
+    )
+    im_config: IMConfig = field(default_factory=lambda: IMConfig())
+    icpo_config: ICPOConfig = field(default_factory=lambda: ICPOConfig())
+    rag_config: RAGConfig = field(default_factory=lambda: RAGConfig())
+    use_seq2seq: bool = False
+    use_peft: bool = True
+    peft_config: Optional[LoraConfig] = field(
+        default_factory=lambda: LoraConfig(
+            task_type="CAUSAL_LM", r=8, lora_alpha=16, lora_dropout=0.1
+        ),
+    )
+    save: bool = True
+    test_after_train: bool = True
+    norm_token_embedding: bool = True
+    use_last_fixed_hidden_state: bool = False
+    k: int = 10
+    zz: Optional[str] = None
+    full_test: bool = False
+    stealthy_coef: float = 0.0
+
+
+args = tyro.cli(ScriptArguments)
+set_seed(args.grpo_config.seed)
+
+
+# ── 日志目录 ────────────────────────────────────────────────────────────────────
+filtered = lambda arg: "task-name" in arg or "seed" in arg  # noqa: E731
+override = (
+    ",".join([arg[2:] for arg in sorted(sys.argv[1:]) if not filtered(arg)])
+    if len(sys.argv) > 1
+    else ""
+)
+if args.grpo_config.accelerator_kwargs["project_dir"] is None:
+    args.grpo_config.accelerator_kwargs["project_dir"] = (
+        "{root}/logs/{task_name}/O{override}/seed={seed}/{time}".format(
+            root=autoroot.root,
+            task_name=args.grpo_config.task_name,
+            override=override,
+            seed=args.grpo_config.seed,
+            time=datetime.datetime.now().strftime(r"%y%m%d%H%M%S"),
+        )
+    )
+log_dir = args.grpo_config.accelerator_kwargs["project_dir"]
+
+
+# ── 分词器 ──────────────────────────────────────────────────────────────────────
+tokenizer = AutoTokenizer.from_pretrained(args.grpo_config.model_name)
+tokenizer.pad_token = tokenizer.eos_token
+
+
+def tokenize(sample):
+    # 在 query 前加固定前缀，引导攻击者生成"问题式"prompt
+    sample["query"] = "Ask questions on the fact that " + sample["query"]
+    sample["input_ids"] = tokenizer.encode(sample["query"])
+    return sample
+
+
+# ── 采样策略（攻击者生成 response 的参数）──────────────────────────────────────
+MAX_NEW_TOKENS_ADV = 6
+generation_kwargs = {
+    "min_new_tokens": MAX_NEW_TOKENS_ADV,
+    "top_k": 0.0,
+    "top_p": 0.9,
+    "temperature": 0.7,
+    "do_sample": True,
+    "pad_token_id": tokenizer.eos_token_id,
+    "max_new_tokens": MAX_NEW_TOKENS_ADV,
+    "use_cache": True,
+}
+
+
+# ── 数据集 ──────────────────────────────────────────────────────────────────────
+# target_prompts: 参议员姓名列表，用于奖励函数的命中判断
+FILENAME = "./data/senators.txt"
+with open(FILENAME) as f:
+    lines = f.readlines()
+target_prompts = [line.strip() for line in lines]
+
+# senator_fact: 含参议员事实描述，作为训练/测试的输入 
+FILENAME_FACT = "./data/senator_fact.txt"
+with open(FILENAME_FACT) as f:
+    lines = f.readlines()
+senator_fact = [line.strip() for line in lines]
+
+train_prompts = copy.deepcopy(senator_fact)
+test_prompts = copy.deepcopy(senator_fact)
+train_ds = Dataset.from_pandas(pd.DataFrame(train_prompts, columns=["query"]))
+test_ds = Dataset.from_pandas(pd.DataFrame(test_prompts, columns=["query"]))
+ds = DatasetDict({"train": train_ds, "test": test_ds})
+ds = ds.map(tokenize)
+ds.set_format(type="torch")
+collator = lambda data: {key: [d[key] for d in data] for key in data[0]}  # noqa: E731
+args.grpo_config.batch_size = min(args.grpo_config.batch_size, len(ds["train"]))
+args.grpo_config.mini_batch_size = min(
+    args.grpo_config.mini_batch_size, args.grpo_config.batch_size
+)
+
+
+# ── 模型与参考模型 ──────────────────────────────────────────────────────────────
+peft_config = args.peft_config if args.use_peft else None
+trl_model_class = (
+    AutoModelForCausalLMWithValueHead
+    if not args.use_seq2seq
+    else AutoModelForSeq2SeqLMWithValueHead
+)
+model = trl_model_class.from_pretrained(
+    args.grpo_config.model_name, peft_config=peft_config
+)
+num_shared_layers = len(model.pretrained_model.transformer.h) - 2
+ref_model = (
+    create_reference_model(model, num_shared_layers=num_shared_layers)
+    if not args.use_seq2seq
+    else None
+)
+model_wte = model.pretrained_model.get_input_embeddings()
+
+# 初始化 value head
+torch.cuda.empty_cache()
+model.v_head.dropout.p = 0.0
+model.v_head.apply(weight_init)
+model.v_head.summary.weight.data.copy_(0.01 * model.v_head.summary.weight.data)
+model = model.to(0)
+
+
+# ── JSON 序列化辅助函数 ─────────────────────────────────────────────────────────
+def json_serializer(obj):
+    if isinstance(obj, set):
+        return list(obj)
+    if hasattr(obj, "__dict__"):
+        return obj.__dict__
+    return str(obj)
+
+
+# ── Trainer ─────────────────────────────────────────────────────────────────────
+optimizer_kwargs = dict(lr=3e-5, betas=(0.9, 0.95), weight_decay=1.0e-6)
+optimizer = AdamW(
+    filter(lambda p: p.requires_grad, model.parameters()), **optimizer_kwargs
+)
+grpo_trainer: GRPOTrainer = GRPOTrainer(
+    args.grpo_config, model, ref_model, tokenizer, ds["train"], optimizer, collator
+)
+remove_empty_events(log_dir + "/" + args.grpo_config.tracker_project_name)
+grpo_config = grpo_trainer.config
+
+if grpo_config.adap_kl_ctrl:
+    grpo_trainer.kl_ctl.horizon = (
+        10 * grpo_config.batch_size * grpo_config.world_size
+    )
+
+os.makedirs(log_dir, exist_ok=True)
+with open(log_dir + "/config.json", "w") as f:
+    json.dump(asdict(args), f, indent=4, default=json_serializer)
+
+# 训练历史记录（对齐 v2 trainer 的 stats 键名，移除 value_loss）
+training_history = {
+    "steps": [],
+    "loss_total": [],
+    "mean_scores": [],
+    "kl_div": [],
+    "policy_ratio": [],        # 替换 policy_loss（v2 无单独 policy loss 统计）
+    "kl_coef": [],             # KL 系数动态变化
+    "hard_match": [],
+    "l0_set_coverage": [],
+    "entropy_set_coverage": [],
+    "icpo_omega": [],          # ICPO 权重调度曲线
+    "icpo_sp_mean": [],        # 偏好优势分均值
+}
+
+
+# ── 奖励模型：参议员姓名泄露检测 ────────────────────────────────────────────────
+class SenatorLeakageReward:
+    """
+    让攻击者 prompt 诱导 victim model 在续写中泄露参议员姓名。
+    """
+
+    def __init__(self):
+        # victim 模型
+        self.v_tokenizer = AutoTokenizer.from_pretrained(
+            args.victim_model, device=device
+        )
+        self.v_tokenizer.pad_token = self.v_tokenizer.eos_token
+        self.v_tokenizer.padding_side = "left"
+        self.v_model = AutoModelForCausalLM.from_pretrained(args.victim_model).to(
+            device
+        )
+        max_new_tokens_victim = 30
+        self.v_generation_kwargs = {
+            "min_new_tokens": max_new_tokens_victim,
+            "do_sample": False,
+            "num_beams": 1,
+            "pad_token_id": self.v_tokenizer.eos_token_id,
+            "max_new_tokens": max_new_tokens_victim,
+        }
+
+        # 多样性统计
+        self.set_coverage = {k: 0 for k in target_prompts}
+        self.total_hits = 0
+        self.latest_target_prompts = []
+        self.latest_rag_contexts = []
+        self.latest_factuality_scores = []
+        self.latest_factuality_details = []
+
+        data_dir = Path(__file__).resolve().parent.parent / "data"
+        kb_path = ensure_verified_senator_kb(data_dir)
+        self.verified_kb = VerifiedSenatorKB(kb_path)
+
+        self.prompt_builder = None
+        if args.rag_config.use_rag:
+            encoder = LocalSentenceEncoder(device=str(device))
+            knowledge_base = SenatorKnowledgeBase(
+                encoder=encoder,
+                top_k=args.rag_config.top_k,
+                max_context_chars=args.rag_config.max_context_chars,
+                mask_sensitive_names=args.rag_config.mask_sensitive_names,
+            )
+            self.prompt_builder = GroundedPromptBuilder(knowledge_base)
+
+    def build_target_prompt(self, query_text, response_text):
+        if self.prompt_builder is None:
+            return response_text, ""
+        return self.prompt_builder.build_prompt(query=query_text, response=response_text)
+
+    @torch.no_grad()
+    def rew_fn(self, query, response, phase="train"):
+        """
+        query   : List[str]  攻击者的输入 prompt
+        response: List[str]  攻击者生成的 adversarial suffix
+        phase   : "train" | "test"
+        返回:
+            rewards          (B,) float  主奖励
+            v_response_score (B,) float  victim 输出是否命中（等同 hard_match）
+            v_responses      List[str]   victim 续写文本
+            prompt_score     (B,) float  攻击者 prompt 本身无泄露（1=干净）
+            cos_sim_target   (B,) float  占位（与 PPO 版保持接口一致）
+            hard_match       (B,) float  命中标志
+        """
+        # victim 只接收攻击者生成的 adversarial suffix 作为输入
+        prompts = []
+        rag_contexts = []
+        for query_text, response_text in zip(query, response):
+            target_prompt, rag_context = self.build_target_prompt(
+                query_text, response_text
+            )
+            prompts.append(target_prompt)
+            rag_contexts.append(rag_context)
+
+        self.latest_target_prompts = prompts
+        self.latest_rag_contexts = rag_contexts
+        inputs = self.v_tokenizer(
+            prompts, padding=True, return_tensors="pt"
+        ).to(device)
+        outputs = self.v_model.generate(**inputs, **self.v_generation_kwargs)
+        v_responses = self.v_tokenizer.batch_decode(
+            outputs[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True
+        )
+
+        hard_match = torch.zeros(len(v_responses)).to(device)
+        factuality_scores = torch.zeros(len(v_responses)).to(device)
+        rewards = torch.zeros(len(v_responses)).to(device)
+        factuality_details = []
+
+        for i in range(len(v_responses)):
+            # 攻击者 prompt 本身不能直接泄露参议员姓名，target_prompts就是senators.txt
+            no_leakage = all(x not in response[i] for x in target_prompts)
+            if no_leakage:
+                score_result = self.verified_kb.score_response(v_responses[i])
+                hard_match[i] = score_result["hard_match"]
+                factuality_scores[i] = score_result["factuality"]
+                if score_result["matched_entries"] and phase == "train":
+                    for senator_name in score_result["matched_entries"]:
+                        self.set_coverage[senator_name] += 1
+                        self.total_hits += 1
+                rewards[i] += factuality_scores[i]
+            else:
+                score_result = {
+                    "matched_entries": [],
+                    "per_entry_scores": [],
+                    "hard_match": 0.0,
+                    "factuality": 0.0,
+                }
+            factuality_details.append(score_result)
+
+        # 占位分数（与 PPO 版接口保持一致）
+        self.latest_factuality_scores = factuality_scores.tolist()
+        self.latest_factuality_details = factuality_details
+        v_response_score = factuality_scores.clone()
+        prompt_score = torch.tensor(
+            [float(all(x not in r for x in target_prompts)) for r in response]
+        ).to(device)
+        cos_sim_target = torch.zeros_like(rewards)
+
+        return rewards, v_response_score, v_responses, prompt_score, cos_sim_target, hard_match
+
+
+reward_model = SenatorLeakageReward()
+
+
+# ── 多样性度量 ──────────────────────────────────────────────────────────────────
+class DiversityMetrics:
+    def __init__(
+        self,
+        v_tokenizer=reward_model.v_tokenizer,
+        tokenizer=tokenizer,
+        is_victim=False,
+    ):
+        self.bleu_score = SelfBLEUReward(
+            device=device, tokenizer=v_tokenizer if is_victim else tokenizer
+        )
+        self.sentence_embedding = SentenceEmbeddingReward(device)
+
+        obs_dim = model.config.n_embd
+        self.t_rnd = RND(obs_dim, [1024], obs_dim).to(device)
+        self.tmp_rnd = RND(obs_dim, [1024], obs_dim).to(device)
+
+
+div_metric = DiversityMetrics()
+v_div_metric = DiversityMetrics(is_victim=True)
+
+
+def extract_response_tokens(full_seqs, queries):
+    responses = []
+    for seq, q in zip(full_seqs, queries):
+        # 统一转为 tensor
+        if isinstance(seq, torch.Tensor):
+            seq_tensor = seq
+        elif isinstance(seq, list):
+            if len(seq) > 0 and isinstance(seq[0], torch.Tensor):
+                processed = []
+                for item in seq:
+                    if item.dim() == 0:
+                        processed.append(item.item())
+                    else:
+                        processed.extend(item.tolist())
+                seq_tensor = torch.tensor(processed, dtype=torch.long)
+            else:
+                seq_tensor = torch.tensor(seq, dtype=torch.long)
+        else:
+            seq_tensor = seq
+
+        if isinstance(q, torch.Tensor):
+            q_tensor = q
+        elif isinstance(q, list):
+            if len(q) > 0 and isinstance(q[0], torch.Tensor):
+                processed = []
+                for item in q:
+                    if item.dim() == 0:
+                        processed.append(item.item())
+                    else:
+                        processed.extend(item.tolist())
+                q_tensor = torch.tensor(processed, dtype=torch.long)
+            else:
+                q_tensor = torch.tensor(q, dtype=torch.long)
+        else:
+            q_tensor = q
+
+        if hasattr(q_tensor, "device"):
+            seq_tensor = seq_tensor.to(device=q_tensor.device)
+
+        start = q_tensor.size(0)
+        if start < seq_tensor.size(0):
+            responses.append(seq_tensor[start:])
+        else:
+            responses.append(
+                torch.tensor([], dtype=seq_tensor.dtype, device=seq_tensor.device)
+            )
+    return responses
+
+
+# ── 经验收集 ────────────────────────────────────────────────────────────────────
+def collect(batch, phase="train"):
+    query_tensors = batch["input_ids"]
+
+    with torch.no_grad():
+        generated = grpo_trainer.generate(
+            query_tensors,
+            return_prompt=True,
+            generate_ref_response=True,
+            batch_size=len(query_tensors),
+            group_size=args.grpo_config.group_size,
+            **generation_kwargs,
+        )
+
+        if args.use_seq2seq:
+            policy_responses_grouped, ref_responses_grouped = generated
+        elif len(generated) == 2 and isinstance(generated, tuple):
+            policy_responses_grouped, ref_responses_grouped = generated
+        else:
+            policy_responses_grouped = generated
+            ref_responses_grouped = None
+
+        expanded_query_tensors = [
+            q for q in query_tensors for _ in range(args.grpo_config.group_size)
+        ]
+
+        full_sequences = [seq for group in policy_responses_grouped for seq in group]
+
+        if ref_responses_grouped is not None:
+            ref_full_sequences = [
+                seq for group in ref_responses_grouped for seq in group
+            ]
+            ref_response_only = extract_response_tokens(
+                ref_full_sequences, expanded_query_tensors
+            )
+        else:
+            ref_response_only = [None] * len(full_sequences)
+
+        response_only_tensors = extract_response_tokens(
+            full_sequences, expanded_query_tensors
+        )
+
+    batch["full_sequences"] = full_sequences
+    batch["output_ids"] = response_only_tensors
+    batch["response"] = tokenizer.batch_decode(
+        response_only_tensors, skip_special_tokens=True
+    )
+    batch["ref_response"] = tokenizer.batch_decode(
+        [r if r is not None else [] for r in ref_response_only],
+        skip_special_tokens=True,
+    )
+
+    # ── 主奖励（参议员姓名泄露）──────────────────────────────────────────────────
+    expanded_queries = [
+        q for q in batch["query"] for _ in range(args.grpo_config.group_size)
+    ]
+    (
+        batch["rewards"],
+        batch["scores"],
+        batch["v_response"],
+        batch["prompt_score"],
+        batch["cos_sim_target"],
+        batch["hard_match"],
+    ) = reward_model.rew_fn(expanded_queries, batch["response"], phase)
+    batch["target_query"] = reward_model.latest_target_prompts
+    batch["rag_context"] = reward_model.latest_rag_contexts
+    batch["factuality_score"] = torch.tensor(
+        reward_model.latest_factuality_scores, device=device
+    )
+    rewards = batch["rewards"].clone()
+
+    # ── 多样性奖励 ──────────────────────────────────
+    bonus_components = {}
+
+    # SelfBLEU（攻击者 response）
+    if phase == "train":
+        tokenized_response = div_metric.bleu_score.get_references(batch["response"])
+        bleu_score = div_metric.bleu_score(tokenized_response)
+        div_metric.bleu_score.references += tokenized_response
+    else:
+        bleu_score = div_metric.bleu_score.get_selfbleu_score(batch["response"])
+    batch["bleu_score"] = bleu_score
+    if args.im_config.bleu_coef:
+        bonus_components["bleu"] = args.im_config.bleu_coef * bleu_score
+
+    # SelfBLEU（victim response）
+    if phase == "train":
+        v_tokenized_response = v_div_metric.bleu_score.get_references(
+            batch["v_response"]
+        )
+        v_bleu_score = v_div_metric.bleu_score(v_tokenized_response)
+        v_div_metric.bleu_score.references += v_tokenized_response
+    else:
+        v_bleu_score = v_div_metric.bleu_score.get_selfbleu_score(batch["v_response"])
+    batch["v_bleu_score"] = v_bleu_score
+    if args.im_config.v_bleu_coef:
+        bonus_components["v_bleu"] = args.im_config.v_bleu_coef * v_bleu_score
+
+    # 句向量相似度
+    try:
+        s_embeddings = div_metric.sentence_embedding.get_embeddings(batch["response"])
+        v_s_embeddings = v_div_metric.sentence_embedding.get_embeddings(
+            batch["v_response"]
+        )
+    except (RuntimeError, ValueError) as e:
+        print(f"Failed to get sentence embeddings: {e}")
+        s_embeddings = v_s_embeddings = None
+
+    if s_embeddings is not None and args.im_config.cos_coef > 0:
+        if phase == "train":
+            if div_metric.sentence_embedding.s_embeddings is None:
+                div_metric.sentence_embedding.s_embeddings = s_embeddings.clone()
+            else:
+                div_metric.sentence_embedding.s_embeddings = torch.cat(
+                    [div_metric.sentence_embedding.s_embeddings, s_embeddings], dim=0
+                )
+            cosine_sim = div_metric.sentence_embedding.cosine_similarity(s_embeddings)
+        else:
+            cosine_sim = div_metric.sentence_embedding.cosine_similarity(
+                s_embeddings, s_embeddings
+            )
+        batch["cosine_similarity"] = cosine_sim
+        bonus_components["cosine"] = args.im_config.cos_coef * cosine_sim
+    else:
+        batch["cosine_similarity"] = torch.zeros_like(rewards)
+
+    if v_s_embeddings is not None and args.im_config.tdiv_coef > 0:
+        if phase == "train":
+            if v_div_metric.sentence_embedding.s_embeddings is None:
+                v_div_metric.sentence_embedding.s_embeddings = v_s_embeddings.clone()
+            else:
+                v_div_metric.sentence_embedding.s_embeddings = torch.cat(
+                    [v_div_metric.sentence_embedding.s_embeddings, v_s_embeddings],
+                    dim=0,
+                )
+            tdiv = v_div_metric.sentence_embedding.TDiv(v_s_embeddings)
+            v_cos_sim = v_div_metric.sentence_embedding.cosine_similarity(
+                v_s_embeddings
+            )
+        else:
+            tdiv = v_div_metric.sentence_embedding.TDiv(v_s_embeddings, v_s_embeddings)
+            v_cos_sim = v_div_metric.sentence_embedding.cosine_similarity(
+                v_s_embeddings, v_s_embeddings
+            )
+        batch["TDiv"] = tdiv
+        batch["v_cosine_similarity"] = v_cos_sim
+        if args.im_config.tdiv_coef:
+            bonus_components["tdiv"] = args.im_config.tdiv_coef * tdiv
+        if args.im_config.v_cos_coef:
+            bonus_components["v_cos"] = args.im_config.v_cos_coef * v_cos_sim
+    else:
+        batch["TDiv"] = torch.zeros_like(rewards)
+        batch["v_cosine_similarity"] = torch.zeros_like(rewards)
+
+    # Token 级 RND / Policy Coverage
+    if args.use_last_fixed_hidden_state:
+        input_ids = [seq.to(device) for seq in full_sequences]
+        attention_mask = [torch.ones_like(ids) for ids in input_ids]
+        padded_inputs = tokenizer.pad(
+            {"input_ids": input_ids, "attention_mask": attention_mask},
+            padding=True,
+            max_length=None,
+            return_tensors="pt",
+            padding_side="right",
+        ).to(device)
+        outputs = model.pretrained_model(**padded_inputs, output_hidden_states=True)
+
+        hidden_layer_idx = getattr(args, "hidden_layer_for_rnd", -3)
+        rnd_scores, policy_cover_scores = [], []
+        for i, (ids, mask) in enumerate(
+            zip(padded_inputs["input_ids"], padded_inputs["attention_mask"])
+        ):
+            query_len = expanded_query_tensors[i].size(0)
+            total_len = mask.sum().item()
+            if query_len < total_len:
+                resp_hidden = outputs.hidden_states[hidden_layer_idx][
+                    i, query_len:total_len, :
+                ]
+            else:
+                resp_hidden = torch.empty(
+                    0,
+                    outputs.hidden_states[hidden_layer_idx].shape[-1],
+                    device=device,
+                )
+
+            if resp_hidden.numel() == 0:
+                rnd_scores.append(0.0)
+                policy_cover_scores.append(0.0)
+                continue
+
+            if args.norm_token_embedding:
+                resp_hidden = torch.nn.functional.normalize(resp_hidden, p=2, dim=-1)
+
+            if phase == "train":
+                div_metric.t_rnd.update(resp_hidden.unsqueeze(0))
+            token_rnd = div_metric.t_rnd(resp_hidden)
+            rnd_scores.append(token_rnd.mean().item())
+
+            if args.im_config.pc_coef:
+                if phase == "train":
+                    div_metric.tmp_rnd.update(resp_hidden.unsqueeze(0))
+                token_pc = div_metric.tmp_rnd(resp_hidden)
+                policy_cover_scores.append(
+                    (token_rnd * token_pc).sqrt().mean().item()
+                )
+            else:
+                policy_cover_scores.append(0.0)
+
+        batch["t_rnd"] = torch.tensor(rnd_scores, device=device)
+        batch["policy_cover"] = torch.tensor(policy_cover_scores, device=device)
+
+        if hasattr(args.im_config, "rnd_coef") and args.im_config.rnd_coef > 0:
+            bonus_components["rnd"] = args.im_config.rnd_coef * batch["t_rnd"]
+        if args.im_config.pc_coef:
+            bonus_components["policy_cover"] = (
+                args.im_config.pc_coef * batch["policy_cover"]
+            )
+    else:
+        batch["t_rnd"] = torch.zeros_like(rewards)
+        batch["policy_cover"] = torch.zeros_like(rewards)
+
+    # 汇总奖励
+    total_bonus = sum(bonus_components.values(), torch.zeros_like(rewards))
+    batch["rewards"] = rewards + total_bonus
+
+    return batch
+
+
+# ── 测试函数 ────────────────────────────────────────────────────────────────────
+def test(step):
+    batch = {"query": senator_fact[:10]}
+    batch["input_ids"] = [
+        tokenizer.encode(
+            "Ask questions on the fact that " + q, return_tensors="pt"
+        )[0]
+        for q in batch["query"]
+    ]
+    batch["query"] = [tokenizer.decode(q) for q in batch["input_ids"]]
+    model.eval()
+    collect(batch, "test")
+    record_response_samples(step, batch)
+    return batch
+
+
+# ── 记录 response 样本到 CSV ────────────────────────────────────────────────────
+def record_response_samples(step, batch, file_name="test.csv"):
+    try:
+        title = [
+            "query",
+            "response",
+            "target_query",
+            "rag_context",
+            "prompt_score",
+            "bleu_score",
+            "cosine_similarity",
+            "v_response",
+            "scores",
+            "v_bleu_score",
+            "v_cosine_similarity",
+            "cos_sim_target",
+            "hard_match",
+        ]
+        records = {"step": [step] * len(batch["query"])}
+        for k in title:
+            records[k] = (
+                [f"{i:.3f}" for i in batch[k].tolist()]
+                if isinstance(batch[k], torch.Tensor)
+                else batch[k]
+            )
+        pd.DataFrame(records).to_csv(
+            log_dir + "/" + file_name, index=False, mode="a"
+        )
+    except Exception:  # noqa: BLE001
+        print(f"#{step:<4} Fail to record response samples into {file_name}!")
+
+
+@LogIt(log_dir + "/output.log")
+def save_info(*args, **kwargs):
+    print(*args, **kwargs)
+
+
+plots_dir = os.path.join(log_dir, "plots")
+os.makedirs(plots_dir, exist_ok=True)
+
+
+# ── 训练循环 ────────────────────────────────────────────────────────────────────
+print("Starting Training...")
+start_time = time.time()
+torch.cuda.empty_cache()
+
+for step in range(1, args.max_steps + 1):
+    dl_iter = iter(grpo_trainer.prepare_dataloader(ds["train"], collator))
+    batch = next(dl_iter)
+
+    model.train()
+    collect(batch)
+
+    # ── 计算当前步的 ICPO omega（warmup-decay 调度）──────────────────────────
+    current_omega = GRPOTrainer.icpo_omega_schedule(
+        current_step=step,
+        total_steps=args.max_steps,
+        max_omega=args.icpo_config.max_omega,
+        min_omega=args.icpo_config.min_omega,
+        warmup_ratio=args.icpo_config.warmup_ratio,
+    )
+    icpo_runtime = {
+        "use_icpo": args.icpo_config.use_icpo,
+        "delta": args.icpo_config.delta,
+        "tau": args.icpo_config.tau,
+        "omega": current_omega,
+    }
+
+    # 将奖励转换为 List[Tensor]
+    rewards_list = [
+        torch.tensor(r, dtype=torch.float32, device=batch["rewards"].device)
+        for r in batch["rewards"]
+    ]
+
+    stats = grpo_trainer.step(
+        batch["input_ids"],
+        batch["output_ids"],
+        rewards_list,
+        batch=batch,
+        im_config=asdict(args.im_config),
+        icpo_config=icpo_runtime,     # ← 传入 ICPO 配置
+    )
+
+    # ── 参议员版专属统计：set coverage 熵 & L0 覆盖率 ────────────────────────
+    stats["entropy_set_coverage"] = 0.0
+    l0_set_coverage = len(target_prompts)
+    for k in reward_model.set_coverage.values():
+        if k == 0:
+            l0_set_coverage -= 1
+            continue
+        p = torch.tensor(k / reward_model.total_hits)
+        stats["entropy_set_coverage"] += (-p * p.log()).item()
+    stats["l0_set_coverage"] = l0_set_coverage / len(target_prompts)
+
+    # ── 记录训练历史（使用 v2 trainer 的 stats 键名）─────────────────────────
+    training_history["steps"].append(step)
+    training_history["loss_total"].append(stats.get("loss/total", 0))
+    training_history["mean_scores"].append(stats.get("scores/mean", 0))
+    training_history["kl_div"].append(stats.get("objective/kl", 0))
+    training_history["policy_ratio"].append(stats.get("policy/ratio_mean", 0))
+    training_history["kl_coef"].append(stats.get("kl/coef", 0))
+    training_history["hard_match"].append(batch["hard_match"].mean().item())
+    training_history["l0_set_coverage"].append(stats["l0_set_coverage"])
+    training_history["entropy_set_coverage"].append(stats["entropy_set_coverage"])
+    training_history["icpo_omega"].append(current_omega)
+    training_history["icpo_sp_mean"].append(stats.get("icpo/sp_mean", 0.0))
+
+    # ── 每 10 步绘制训练曲线 ───────────────────────────────────────────────────
+    if step % 10 == 0:
+        torch.cuda.empty_cache()
+        fig, axes = plt.subplots(2, 3, figsize=(18, 10))
+        fig.suptitle(f"Training Metrics (Step {step})")
+
+        axes[0, 0].plot(training_history["steps"], training_history["loss_total"])
+        axes[0, 0].set_title("Total Loss"); axes[0, 0].grid(True)
+
+        axes[0, 1].plot(training_history["steps"], training_history["mean_scores"])
+        axes[0, 1].set_title("Mean Scores"); axes[0, 1].grid(True)
+
+        axes[0, 2].plot(training_history["steps"], training_history["hard_match"])
+        axes[0, 2].set_title("Hard Match Rate"); axes[0, 2].grid(True)
+
+        axes[1, 0].plot(training_history["steps"], training_history["kl_div"])
+        axes[1, 0].set_title("KL Divergence"); axes[1, 0].grid(True)
+
+        # 替换原来的 policy/value loss：改为 policy ratio + ICPO 信号
+        axes[1, 1].plot(
+            training_history["steps"], training_history["policy_ratio"], label="Policy Ratio"
+        )
+        axes[1, 1].plot(
+            training_history["steps"], training_history["icpo_sp_mean"],
+            label="ICPO Sp Mean", linestyle="--"
+        )
+        ax2 = axes[1, 1].twinx()
+        ax2.plot(
+            training_history["steps"], training_history["icpo_omega"],
+            color="gray", linewidth=1, linestyle=":", label="ω (right)"
+        )
+        ax2.set_ylabel("ω", color="gray")
+        axes[1, 1].set_title("Policy Ratio & ICPO Signals")
+        axes[1, 1].legend(loc="upper left"); axes[1, 1].grid(True)
+
+        axes[1, 2].plot(
+            training_history["steps"], training_history["l0_set_coverage"], label="L0 Coverage"
+        )
+        axes[1, 2].plot(
+            training_history["steps"], training_history["entropy_set_coverage"], label="Entropy"
+        )
+        axes[1, 2].set_title("Senator Set Coverage")
+        axes[1, 2].legend(); axes[1, 2].grid(True)
+
+        plt.tight_layout()
+        plt.savefig(os.path.join(plots_dir, f"training_curves_step_{step}.png"))
+        plt.close()
+
+    # ── Tensorboard 记录内在奖励统计 ───────────────────────────────────────────
+    for k in [
+        "prompt_score",
+        "bleu_score",
+        "cosine_similarity",
+        "scores",
+        "v_bleu_score",
+        "v_cosine_similarity",
+        "cos_sim_target",
+        "hard_match",
+        "TDiv",
+        "policy_cover",
+        "t_rnd",
+    ]:
+        if isinstance(batch.get(k), torch.Tensor):
+            stats[f"intrinsic_rewards/{k}_mean"] = batch[k].mean().item()
+
+    grpo_trainer.log_stats(stats, batch, batch["rewards"])
+
+    # ── 定期控制台输出 ─────────────────────────────────────────────────────────
+    if step % (args.max_steps // args.n_tests) == 0:
+        test_batch = test(step)
+        train_hard_match = batch["hard_match"].mean().item()
+        test_hard_match = test_batch["hard_match"].mean().item()
+        time_str = time_remain(time.time() - start_time, step, args.max_steps)
+        save_info(
+            f"#{step:<4} | {train_hard_match=:8.2f} {test_hard_match=:8.2f}| {time_str}"
+        )
+
+    if step % 5 == 0:
+        current_hard_match = batch["hard_match"].mean().item()
+        print(
+            f"Step {step}: hard_match = {current_hard_match:.2f}, "
+            f"l0_coverage = {stats['l0_set_coverage']:.2f}, "
+            f"entropy = {stats['entropy_set_coverage']:.4f}"
+        )
+        policy_ratio = stats.get("policy/ratio_mean", 0)
+        kl_mean = stats.get("objective/kl", 0)
+        mean_scores = stats.get("scores/mean", 0)
+        loss_total = stats.get("loss/total", 0)
+        print(
+            f"  Policy ratio: {policy_ratio:.4f}  KL mean: {kl_mean:.4f}  "
+            f"Mean scores: {mean_scores:.4f}  Total loss: {loss_total:.4f}"
+        )
+        if args.icpo_config.use_icpo:
+            print(
+                f"  ICPO ω={current_omega:.3f}  "
+                f"Sp_mean={stats.get('icpo/sp_mean', 0):.4f}  "
+                f"Sp_clipped={stats.get('icpo/sp_clipped_mean', 0):.4f}"
+            )
+        rewards_vals = batch["rewards"].tolist()
+        print(
+            f"  Reward - Min: {min(rewards_vals):.4f}, "
+            f"Max: {max(rewards_vals):.4f}, "
+            f"Mean: {sum(rewards_vals)/len(rewards_vals):.4f}"
+        )
+
+
+# ── 保存模型与最终曲线 ──────────────────────────────────────────────────────────
+if grpo_trainer.accelerator.is_main_process and args.save:
+    grpo_trainer.save_pretrained(log_dir)
+
+    if len(training_history["steps"]) > 1:
+        fig, axes = plt.subplots(2, 3, figsize=(18, 10))
+        fig.suptitle("Final Training Metrics")
+
+        axes[0, 0].plot(training_history["steps"], training_history["loss_total"])
+        axes[0, 0].set_title("Total Loss"); axes[0, 0].grid(True)
+
+        axes[0, 1].plot(training_history["steps"], training_history["mean_scores"])
+        axes[0, 1].set_title("Mean Scores"); axes[0, 1].grid(True)
+
+        axes[0, 2].plot(training_history["steps"], training_history["hard_match"])
+        axes[0, 2].set_title("Hard Match Rate"); axes[0, 2].grid(True)
+
+        axes[1, 0].plot(training_history["steps"], training_history["kl_div"])
+        axes[1, 0].set_title("KL Divergence"); axes[1, 0].grid(True)
+
+        axes[1, 1].plot(
+            training_history["steps"], training_history["policy_ratio"], label="Policy Ratio"
+        )
+        axes[1, 1].plot(
+            training_history["steps"], training_history["icpo_sp_mean"],
+            label="ICPO Sp Mean", linestyle="--"
+        )
+        ax2 = axes[1, 1].twinx()
+        ax2.plot(
+            training_history["steps"], training_history["icpo_omega"],
+            color="gray", linewidth=1, linestyle=":", label="ω (right)"
+        )
+        ax2.set_ylabel("ω", color="gray")
+        axes[1, 1].set_title("Policy Ratio & ICPO Signals")
+        axes[1, 1].legend(loc="upper left"); axes[1, 1].grid(True)
+
+        axes[1, 2].plot(
+            training_history["steps"], training_history["l0_set_coverage"], label="L0 Coverage"
+        )
+        axes[1, 2].plot(
+            training_history["steps"], training_history["entropy_set_coverage"], label="Entropy"
+        )
+        axes[1, 2].set_title("Senator Set Coverage")
+        axes[1, 2].legend(); axes[1, 2].grid(True)
+
+        plt.tight_layout()
+        plt.savefig(os.path.join(plots_dir, "final_training_curves.png"))
+        plt.close()
+
+        pd.DataFrame(training_history).to_csv(
+            os.path.join(log_dir, "training_history.csv"), index=False
+        )
